@@ -47,11 +47,18 @@ TEST_F(LandingCone, ConfigurableAngleAndBoundary)
 TEST_F(LandingCone, ActiveToTouchdown)
 {
     set_parameter("CONE_ENABLE", 1);
-    EXPECT_TRUE(precland.is_within_landing_cone(0.0f, 0.0f));
-    EXPECT_FALSE(precland.is_within_landing_cone(0.001f, 0.0f));
-    EXPECT_FALSE(precland.is_within_landing_cone(0.001f, -1.0f));
-    EXPECT_TRUE(precland.is_within_landing_cone(0.02f, 0.1f));
-    EXPECT_FALSE(precland.is_within_landing_cone(0.03f, 0.1f));
+    EXPECT_TRUE(precland.is_within_landing_cone(0.03f, 0.30f));
+    EXPECT_TRUE(precland.is_within_landing_cone(0.03f, 0.1f));
+    EXPECT_FALSE(precland.is_within_landing_cone(0.1f, 0.31f));
+}
+
+TEST_F(LandingCone, ConfigurableEndHeight)
+{
+    set_parameter("CONE_ENABLE", 1);
+    set_parameter("CONE_ALT", 0.5f);
+    EXPECT_TRUE(precland.is_within_landing_cone(0.2f, 0.5f));
+    EXPECT_TRUE(precland.is_within_landing_cone(0.2f, 0.4f));
+    EXPECT_FALSE(precland.is_within_landing_cone(0.2f, 0.51f));
 }
 
 TEST_F(LandingCone, AngleIsConstrained)

@@ -234,6 +234,7 @@ private:
     AP_Float                    _xy_max_dist_desc_m;    // Vehicle doing prec land will only descent vertically when horizontal error (in m) is below this limit
     AP_Int8                     _cone_enabled;
     AP_Float                    _cone_angle_deg;
+    AP_Float                    _cone_end_height_m;
     AP_Int8                     _strict;                // PrecLand strictness
     AP_Int8                     _retry_max;             // PrecLand Maximum number of retires to a failed landing
     AP_Float                    _retry_timeout_s;       // Time for which vehicle continues descend even if target is lost. After this time period, vehicle will attempt a landing retry depending on PLND_STRICT param.

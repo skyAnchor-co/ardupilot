@@ -208,7 +208,7 @@ const AP_Param::GroupInfo AC_PrecLand::var_info[] = {
 
     // @Param: CONE_ENABLE
     // @DisplayName: Precision landing descent cone enable
-    // @Description: Pause precision landing descent outside a cone centred on the desired landing position and aligned with earth vertical. Horizontal correction continues. Active to touchdown while the target is acquired; residual position error may prevent touchdown. Target loss and pilot reposition retain their existing behaviour. The XY_DIST_MAX limit also applies.
+    // @Description: Pause precision landing descent outside a cone centred on the desired landing position and aligned with earth vertical. Horizontal correction continues. Active above CONE_ALT while the target is acquired; below CONE_ALT residual position error does not pause descent. Target loss and pilot reposition retain their existing behaviour. The XY_DIST_MAX limit also applies.
     // @Values: 0:Disabled,1:Enabled
     // @User: Advanced
     AP_GROUPINFO("CONE_ENABLE", 21, AC_PrecLand, _cone_enabled, 0),
@@ -222,12 +222,21 @@ const AP_Param::GroupInfo AC_PrecLand::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("CONE_ANGLE", 22, AC_PrecLand, _cone_angle_deg, 15.0f),
 
+    // @Param: CONE_ALT
+    // @DisplayName: Precision landing cone end height
+    // @Description: Below this height above the landing target, the descent cone no longer pauses descent.
+    // @Range: 0 2
+    // @Increment: 0.05
+    // @Units: m
+    // @User: Advanced
+    AP_GROUPINFO("CONE_ALT", 23, AC_PrecLand, _cone_end_height_m, 0.30f),
+
     AP_GROUPEND
 };
 
 bool AC_PrecLand::is_within_landing_cone(float horizontal_error_m, float height_above_target_m) const
 {
-    if (_cone_enabled == 0) {
+    if (_cone_enabled == 0 || height_above_target_m <= _cone_end_height_m) {
         return true;
     }
     const float cone_radius_m = MAX(height_above_target_m, 0.0f) * tanf(radians(constrain_float(_cone_angle_deg, 1.0f, 85.0f)));
