@@ -178,7 +178,7 @@ const AP_Param::GroupInfo AC_PrecLand::var_info[] = {
     // @Param: OPTIONS
     // @DisplayName: Precision Landing Extra Options
     // @Description: Precision Landing Extra Options
-    // @Bitmask: 0: Moving Landing Target, 1: Allow Precision Landing after manual reposition, 2: Maintain high speed in final descent
+    // @Bitmask: 0: Moving Landing Target, 1: Allow Precision Landing after manual reposition, 2: Maintain high speed in final descent, 3: Align yaw to landing target orientation
     // @User: Advanced
     AP_GROUPINFO("OPTIONS", 17, AC_PrecLand, _options, 0),
 
@@ -190,8 +190,58 @@ const AP_Param::GroupInfo AC_PrecLand::var_info[] = {
     // @RebootRequired: True
     AP_GROUPINFO_FRAME("ORIENT", 18, AC_PrecLand, _orient, AC_PRECLAND_ORIENT_DEFAULT, AP_PARAM_FRAME_ROVER), 
 
+    // @Param: XY_NSE_BASE
+    // @DisplayName: Kalman Filter Base XY Noise
+    // @Description: Kalman Filter Minimum lateral position noise. Sets the lowest allowed XY noise at low altitude
+    // @Units: m
+    // @Range: 0.0001 2.5
+    // @User: Advanced
+    AP_GROUPINFO("XY_NSE_BASE", 19, AC_PrecLand, _xy_pos_nse_base, 0.02f),
+
+    // @Param: XY_NSE_GROWTH
+    // @DisplayName: Kalman Filter XY Noise Growth
+    // @Description: Kalman Filter XY Position Noise gradient, XY Noise increases linearly with z height above target
+    // @Units: m/m
+    // @Range: 0 - 0.05
+    // @User: Advanced
+    AP_GROUPINFO("XY_NSE_GRAD", 20, AC_PrecLand, _xy_pos_nse_grad, 0.01f),
+
+    // @Param: CONE_ENABLE
+    // @DisplayName: Precision landing descent cone enable
+    // @Description: Pause precision landing descent outside a cone centred on the desired landing position and aligned with earth vertical. Horizontal correction continues. Active above CONE_ALT while the target is acquired; below CONE_ALT residual position error does not pause descent. Target loss and pilot reposition retain their existing behaviour. The XY_DIST_MAX limit also applies.
+    // @Values: 0:Disabled,1:Enabled
+    // @User: Advanced
+    AP_GROUPINFO("CONE_ENABLE", 21, AC_PrecLand, _cone_enabled, 0),
+
+    // @Param: CONE_ANGLE
+    // @DisplayName: Precision landing descent cone half-angle
+    // @Description: Angle from earth vertical to the descent cone boundary. The allowed horizontal error is height above the landing target multiplied by the tangent of this angle. Used when CONE_ENABLE is enabled.
+    // @Range: 1 85
+    // @Increment: 1
+    // @Units: deg
+    // @User: Advanced
+    AP_GROUPINFO("CONE_ANGLE", 22, AC_PrecLand, _cone_angle_deg, 15.0f),
+
+    // @Param: CONE_ALT
+    // @DisplayName: Precision landing cone end height
+    // @Description: Below this height above the landing target, the descent cone no longer pauses descent.
+    // @Range: 0 2
+    // @Increment: 0.05
+    // @Units: m
+    // @User: Advanced
+    AP_GROUPINFO("CONE_ALT", 23, AC_PrecLand, _cone_end_height_m, 0.30f),
+
     AP_GROUPEND
 };
+
+bool AC_PrecLand::is_within_landing_cone(float horizontal_error_m, float height_above_target_m) const
+{
+    if (_cone_enabled == 0 || height_above_target_m <= _cone_end_height_m) {
+        return true;
+    }
+    const float cone_radius_m = MAX(height_above_target_m, 0.0f) * tanf(radians(constrain_float(_cone_angle_deg, 1.0f, 85.0f)));
+    return horizontal_error_m <= cone_radius_m;
+}
 
 // Default constructor.
 AC_PrecLand::AC_PrecLand()
@@ -216,6 +266,10 @@ void AC_PrecLand::init(uint16_t update_rate_hz)
 
     // init as target TARGET_NEVER_SEEN, we will update this later
     _current_target_state = TargetState::TARGET_NEVER_SEEN;
+
+    // init cone state to inside (assumes vehicle starts positioned correctly before landing)
+    _current_cone_state = ConeState::CONE_INSIDE;
+    _last_cone_status_change_ms = 0;
 
     // default health to false
     _backend = nullptr;
@@ -368,6 +422,39 @@ void AC_PrecLand::check_target_status(float rangefinder_alt_m, bool rangefinder_
             }
         }
     }
+}
+
+// Check the status of the landing cone (cone breach detection)
+void AC_PrecLand::check_cone_status(float horizontal_error_m, float height_above_target_m)
+{
+    if (!cone_enabled()) {
+        // cone checking is disabled
+        return;
+    }
+
+    // Determine if vehicle is within the landing cone
+    const bool currently_inside_cone = is_within_landing_cone(horizontal_error_m, height_above_target_m);
+
+    // Check if there's a state transition
+    if (currently_inside_cone && _current_cone_state == ConeState::CONE_OUTSIDE) {
+        // Transitioned from outside to inside
+        _current_cone_state = ConeState::CONE_INSIDE;
+        _last_cone_status_change_ms = AP_HAL::millis();
+        GCS_SEND_TEXT(MAV_SEVERITY_INFO, "PrecLand: Recommencing descent");
+    } else if (!currently_inside_cone && _current_cone_state == ConeState::CONE_INSIDE) {
+        // Transitioned from inside to outside
+        _current_cone_state = ConeState::CONE_OUTSIDE;
+        _last_cone_status_change_ms = AP_HAL::millis();
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "PrecLand: Cone radius breached");
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "PrecLand: Descent paused");
+        GCS_SEND_TEXT(MAV_SEVERITY_INFO, "PrecLand: Re-centering");
+    }
+}
+
+// Public wrapper for updating cone status (should be called from landing mode)
+void AC_PrecLand::update_cone_status(float horizontal_error_m, float height_above_target_m)
+{
+    check_cone_status(horizontal_error_m, height_above_target_m);
 }
 
 // Check if the landing target is supposed to be in sight based on the height of the vehicle from the ground
@@ -551,7 +638,7 @@ void AC_PrecLand::run_estimator(float rangefinder_alt_m, bool rangefinder_alt_va
 
             // Update if a new Line-Of-Sight measurement is available
             if (construct_pos_meas_using_rangefinder(rangefinder_alt_m, rangefinder_alt_valid)) {
-                float xy_pos_var = sq(_target_pos_rel_meas_ned_m.z*(0.01f + 0.01f*AP::ahrs().get_gyro().length()) + 0.02f);
+                float xy_pos_var = sq(_target_pos_rel_meas_ned_m.z*(_xy_pos_nse_grad + 0.01f*AP::ahrs().get_gyro().length()) + _xy_pos_nse_base);
                 if (!_estimator_initialized) {
                     // Inform the user landing target has been found
                     GCS_SEND_TEXT(MAV_SEVERITY_INFO, "PrecLand: Target Found");
@@ -628,6 +715,25 @@ bool AC_PrecLand::retrieve_los_meas(Vector3f& target_vec_unit, VectorFrame& fram
         if (!is_zero(_yaw_align_cd)) {
             // Apply sensor yaw alignment rotation
             target_vec_unit.rotate_xy(cd_to_rad(_yaw_align_cd));
+        }
+
+        // extract yaw from landing target quaternion if yaw alignment is enabled
+        if (yaw_align_enabled()) {
+            const Quaternion q = _backend->get_los_quat();
+            if (!q.is_zero()) {
+                // extract yaw component from the quaternion and convert to
+                // absolute NED yaw now, using the current vehicle heading.
+                // Storing relative yaw and converting in the control loop would
+                // cause the absolute target to move with the vehicle between
+                // measurements (stale_rel + changing_vehicle_yaw), producing
+                // yaw oscillation proportional to measurement latency.
+                float roll_rad, pitch_rad, yaw_rad;
+                q.to_euler(roll_rad, pitch_rad, yaw_rad);
+                float delayed_roll_rad, delayed_pitch_rad, delayed_yaw_rad;
+                (*_inertial_history)[0]->Tbn.to_euler(&delayed_roll_rad, &delayed_pitch_rad, &delayed_yaw_rad);
+                _target_yaw_rad = wrap_PI(delayed_yaw_rad + yaw_rad);
+                _target_yaw_valid = true;
+            }
         }
 
         // rotate vector based on sensor orientation to get correct body frame vector
@@ -769,6 +875,17 @@ void AC_PrecLand::run_output_prediction()
 
     // record the last time there was a target output
     _last_valid_target_ms = AP_HAL::millis();
+}
+
+// returns the target yaw (rad) extracted from the landing target quaternion
+// returns true if a valid target yaw is available
+bool AC_PrecLand::get_target_yaw_rad(float &yaw_rad) const
+{
+    if (!_target_yaw_valid || !_target_acquired) {
+        return false;
+    }
+    yaw_rad = _target_yaw_rad;
+    return true;
 }
 
 /*

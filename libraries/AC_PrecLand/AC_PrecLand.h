@@ -58,6 +58,10 @@ public:
     // vehicle has to be closer than this many m's to the target before descending towards target
     float get_max_xy_error_before_descending_m() const { return _xy_max_dist_desc_m; }
 
+    bool cone_enabled() const { return _cone_enabled.get() != 0; }
+
+    bool is_within_landing_cone(float horizontal_error_m, float height_above_target_m) const;
+
     // returns orientation of sensor
     Rotation get_orient() const { return _orient; }
 
@@ -96,11 +100,24 @@ public:
         TARGET_FOUND
     };
 
+    // State of the Landing Cone
+    enum class ConeState: uint8_t {
+        CONE_INSIDE = 0,         // Vehicle is inside landing cone
+        CONE_OUTSIDE             // Vehicle is outside landing cone
+    };
+
     // return the last time PrecLand library had a output of the landing target position
     uint32_t get_last_valid_target_ms() const { return _last_valid_target_ms; }
 
     // return the current state of the location of the target
     TargetState get_target_state() const { return _current_target_state; }
+
+    // return the current state of the landing cone
+    ConeState get_cone_state() const { return _current_cone_state; }
+
+    // update cone status based on current position relative to target
+    // should be called from landing mode to track cone breaches
+    void update_cone_status(float horizontal_error_m, float height_above_target_m);
 
     // return the last known landing position in Earth Frame NED meters.
     void get_last_detected_landing_pos_NED_m(Vector3p &pos) const { pos = _last_target_pos_rel_origin_ned_m; }
@@ -116,6 +133,12 @@ public:
 
     bool allow_precland_after_reposition() const { return _options & PLND_OPTION_PRECLAND_AFTER_REPOSITION; }
     bool do_fast_descend() const { return _options & PLND_OPTION_FAST_DESCEND; }
+    bool yaw_align_enabled() const { return _options & PLND_OPTION_YAW_ALIGN; }
+
+    // returns the absolute NED target yaw (rad) derived from the landing target quaternion,
+    // computed at the time the measurement was received.
+    // returns true if a valid target yaw is available
+    bool get_target_yaw_rad(float &yaw_rad) const;
 
     /*
       get target location lat/lon. Note that altitude in returned
@@ -160,6 +183,7 @@ private:
         PLND_OPTION_MOVING_TARGET = (1 << 0),
         PLND_OPTION_PRECLAND_AFTER_REPOSITION = (1 << 1),
         PLND_OPTION_FAST_DESCEND = (1 << 2),
+        PLND_OPTION_YAW_ALIGN = (1 << 3),
     };
 
     // frames for vectors from vehicle to target
@@ -170,6 +194,9 @@ private:
 
     // check the status of the target
     void check_target_status(float rangefinder_alt_m, bool rangefinder_alt_valid);
+
+    // check the status of the landing cone (cone breach detection)
+    void check_cone_status(float horizontal_error_m, float height_above_target_m);
 
     // Check if the landing target is supposed to be in sight based on the height of the vehicle from the ground
     // This needs a valid rangefinder to work, if the min/max parameters are non zero
@@ -205,6 +232,9 @@ private:
     AP_Float                    _accel_noise;           // accelerometer process noise
     AP_Vector3f                 _cam_offset_m;          // Position of the camera relative to the CG
     AP_Float                    _xy_max_dist_desc_m;    // Vehicle doing prec land will only descent vertically when horizontal error (in m) is below this limit
+    AP_Int8                     _cone_enabled;
+    AP_Float                    _cone_angle_deg;
+    AP_Float                    _cone_end_height_m;
     AP_Int8                     _strict;                // PrecLand strictness
     AP_Int8                     _retry_max;             // PrecLand Maximum number of retires to a failed landing
     AP_Float                    _retry_timeout_s;       // Time for which vehicle continues descend even if target is lost. After this time period, vehicle will attempt a landing retry depending on PLND_STRICT param.
@@ -213,6 +243,8 @@ private:
     AP_Float                    _sensor_max_alt_m;      // PrecLand maximum height the sensor can detect target
     AP_Int16                    _options;               // Bitmask for extra options
     AP_Enum<Rotation>           _orient;                // Orientation of camera/sensor
+    AP_Float                    _xy_pos_nse_base;       // xy position noise minimum
+    AP_Float                    _xy_pos_nse_grad;     // xy position noise growth (per m of altitude)
 
     uint32_t                    _last_update_ms;            // system time in millisecond when update was last called
     bool                        _target_acquired;           // true if target has been seen recently after estimator is initialized
@@ -236,7 +268,14 @@ private:
     Vector2f                    _target_vel_rel_out_ne_ms;  // target's velocity relative to the CG, fed into position controller
     Vector3f                    _last_veh_velocity_NED_ms;  // AHRS velocity at last estimate
 
+    float                       _target_yaw_rad;            // yaw extracted from landing target quaternion
+    bool                        _target_yaw_valid;          // true if target yaw has been set from a valid quaternion
+
     TargetState                 _current_target_state;      // Current status of the landing target
+
+    // Cone state tracking
+    ConeState                   _current_cone_state;        // Current status of the landing cone (inside/outside)
+    uint32_t                    _last_cone_status_change_ms; // Timestamp of last cone state change
 
     // structure and buffer to hold a history of vehicle velocity
     struct inertial_data_frame_s {
